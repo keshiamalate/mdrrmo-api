@@ -12,6 +12,9 @@ declare(strict_types=1);
  * ?status=reported
  * ?type=Flood
  * ?limit=100
+ *
+ * Each incident includes a boolean "has_photo" field.
+ * The photo itself is served by /api/incidents/photo.php?id=INCIDENT_ID
  */
 
 header('Content-Type: application/json; charset=utf-8');
@@ -96,6 +99,8 @@ try {
 
     /**
      * Build the incident query.
+     * has_photo only reports whether a photo exists, which keeps
+     * the list response small. The image is fetched separately.
      */
     $sql = '
         SELECT
@@ -107,7 +112,8 @@ try {
             longitude,
             gps_accuracy,
             status,
-            reported_at
+            reported_at,
+            (photo_base64 IS NOT NULL) AS has_photo
         FROM public.emergency_incidents
         WHERE 1 = 1
     ';
@@ -171,6 +177,8 @@ try {
      * for the Command Center map and dashboard.
      */
     foreach ($incidents as &$incident) {
+        $incident['has_photo'] = (bool) ($incident['has_photo'] ?? false);
+
         if (isset($incident['incident_id'])) {
             $incident['incident_id'] =
                 (int) $incident['incident_id'];
