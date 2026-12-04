@@ -7,6 +7,7 @@ declare(strict_types=1);
  *
  * Inserts an emergency report into public.emergency_incidents.
  * Creates the required PostGIS geom value from longitude/latitude.
+ * Stores the optional photo as base64 text in PostgreSQL.
  */
 
 /*
@@ -46,7 +47,6 @@ function respond(int $status, array $data): never
 
 /*
  * HANDLE CORS PREFLIGHT REQUEST
- * This must happen before POST validation and database access.
  */
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(204);
@@ -69,7 +69,6 @@ try {
 
     /*
      * DATABASE CONNECTION
-     * Correct PHP magic constant: __DIR__
      */
     require_once __DIR__ . '/../../../src/db_connection.php';
 
@@ -196,11 +195,13 @@ try {
     }
 
     /*
-     * OPTIONAL PHOTO VALIDATION
-     *
-     * This validates the uploaded image but DOES NOT permanently
-     * store it. Photo storage requires a separate implementation.
+     * OPTIONAL PHOTO VALIDATION AND STORAGE
+     * The photo is stored as base64 text in PostgreSQL so it
+     * survives Render restarts and redeployments.
      */
+    $photoBase64 = null;
+    $photoMime = null;
+
     if (
         isset($_FILES['photo']) &&
         $_FILES['photo']['error'] !== UPLOAD_ERR_NO_FILE
@@ -236,6 +237,18 @@ try {
                 'message' => 'Upload a JPEG, PNG, WEBP, or GIF image.'
             ]);
         }
+
+        $photoBytes = file_get_contents($_FILES['photo']['tmp_name']);
+
+        if ($photoBytes === false) {
+            respond(422, [
+                'success' => false,
+                'message' => 'The photo could not be read. Please try again.'
+            ]);
+        }
+
+        $photoBase64 = base64_encode($photoBytes);
+        $photoMime = $mime;
     }
 
     /*
@@ -245,12 +258,6 @@ try {
 
     /*
      * INSERT EMERGENCY INCIDENT
-     *
-     * Assumes the existing database columns are:
-     * emergency_type, latitude, longitude, gps_accuracy,
-     * geom, description, persons_affected, status,
-     * reported_at, updated_at.
-     *
      * Longitude is passed first, followed by latitude,
      * as required by ST_MakePoint().
      */
@@ -265,7 +272,9 @@ try {
             persons_affected,
             status,
             reported_at,
-            updated_at
+            updated_at,
+            photo_base64,
+            photo_mime
         )
         VALUES (
             :emergency_type,
@@ -283,7 +292,9 @@ try {
             :persons_affected,
             'reported',
             CURRENT_TIMESTAMP,
-            CURRENT_TIMESTAMP
+            CURRENT_TIMESTAMP,
+            :photo_base64,
+            :photo_mime
         )
         RETURNING incident_id, reported_at
     ";
@@ -298,7 +309,9 @@ try {
         ':geom_longitude' => $longitude,
         ':geom_latitude' => $latitude,
         ':description' => $description,
-        ':persons_affected' => $personsAffected
+        ':persons_affected' => $personsAffected,
+        ':photo_base64' => $photoBase64,
+        ':photo_mime' => $photoMime
     ]);
 
     $incident = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -323,8 +336,6 @@ try {
 
     /*
      * LOG DETAILED ERRORS IN RENDER
-     * Do not expose database credentials or internal errors
-     * in the public API response.
      */
     error_log(
         'MDRRMO create incident API error: ' .
