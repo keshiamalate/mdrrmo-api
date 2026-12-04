@@ -61,9 +61,6 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 try {
     /**
      * Load the PostgreSQL connection helper.
-     *
-     * Assumes the deployed structure places src/ at /var/www/src/.
-     * Confirm this path against your Dockerfile.
      */
     $databaseFile = dirname(__DIR__, 3)
         . '/src/db_connection.php';
@@ -96,6 +93,9 @@ try {
 
     /**
      * Build the incident query.
+     * The photo itself is NOT returned here (it is large);
+     * has_photo tells the dashboard whether to request it
+     * from photo.php.
      */
     $sql = '
         SELECT
@@ -107,7 +107,13 @@ try {
             longitude,
             gps_accuracy,
             status,
-            reported_at
+            reported_at,
+            CASE
+                WHEN photo_base64 IS NOT NULL
+                     AND photo_base64 <> \'\'
+                THEN 1
+                ELSE 0
+            END AS has_photo
         FROM public.emergency_incidents
         WHERE 1 = 1
     ';
@@ -116,7 +122,6 @@ try {
 
     /**
      * Optional status filter.
-     * Example: ?status=reported
      */
     if (
         isset($_GET['status']) &&
@@ -128,7 +133,6 @@ try {
 
     /**
      * Optional emergency type filter.
-     * Example: ?type=Flood
      */
     if (
         isset($_GET['type']) &&
@@ -167,8 +171,7 @@ try {
     $incidents = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     /**
-     * Convert numeric database values to JSON numbers
-     * for the Command Center map and dashboard.
+     * Convert numeric database values to JSON numbers.
      */
     foreach ($incidents as &$incident) {
         if (isset($incident['incident_id'])) {
@@ -195,6 +198,9 @@ try {
                     (float) $incident[$field];
             }
         }
+
+        $incident['has_photo'] =
+            ((int) ($incident['has_photo'] ?? 0)) === 1;
     }
 
     unset($incident);
@@ -210,9 +216,6 @@ try {
     ]);
 
 } catch (Throwable $e) {
-    /**
-     * Log technical details on the server only.
-     */
     error_log(
         'MDRRMO incident list API error: ' .
         $e->getMessage()
